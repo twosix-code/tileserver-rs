@@ -49,6 +49,18 @@ the demo stack is built from this branch.
   Revisit only if the runtime image moves off Debian 12.
 - `feature/identity-raster-cache` is **NOT** part of this line. Not folded in
   unless identity raster-tile caching becomes a requirement.
+- **The `dataset_cache` stack is DROPPED (decided 2026-11-28).** The 11
+  incremental commits in that stack (`955b52d4`, `8670c567`, `8262c14d`,
+  `5bd343b9`, `25f3f850`, `96aa13c3`, `a58d815f`, `32d790c0`, `769adde7`,
+  `eb2cd2de`, `ba4e403a`) are upstream work, not ours to submit: upstream
+  already landed its own byte-bounded open-dataset cache in **#1558**
+  (`b8bbcac1`, `dataset_cache.rs` +1811) with follow-up **#1631**
+  (`9ecc767d`). Same file, different design — submitting ours would conflict
+  wholesale and read as a competing reimplementation of work the maintainers
+  already did. Do not open PRs for this stack and do not rebase it onto newer
+  `main`. The branches (`fix/dataset-cache-pool`, `feat/identity-raster-cache`,
+  `integrate/all-three-fixes`, local `fix/dataset-cache-byte-bound`) are kept
+  only as a historical archive; treat them as dead ends for submission.
 - Keep the GDAL/VSI tuning ENV in `run-native.sh` in sync with the image ENV.
 - Husky hooks fail on this host → commit/push with `--no-verify`.
 
