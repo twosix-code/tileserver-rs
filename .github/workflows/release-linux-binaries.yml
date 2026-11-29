@@ -71,8 +71,8 @@ jobs:
 
       - name: Install build dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
+          sudo apt-get -o Acquire::Retries=5 update
+          sudo apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
             build-essential \
             pkg-config \
             libclang-dev \
@@ -115,15 +115,6 @@ jobs:
         with:
           key: linux-${{ matrix.arch }}-${{ matrix.variant }}
 
-      - name: Drop incomplete DuckDB source trees
-        # libduckdb-sys 1.20000.1 unpacks its sources once into
-        # target/**/duckdb-sources/<hash> and marks the tree with a COMPLETE file.
-        # rust-cache's target cleanup deletes that file, so a restored tree has no
-        # marker and the build script fails with "Directory not empty"
-        # (duckdb/duckdb-rs#935). Fixed upstream in duckdb/duckdb-rs#936, not yet
-        # released; remove this step once libduckdb-sys > 1.20000.1 ships.
-        shell: bash
-        run: find target -type d -name duckdb-sources -prune -exec rm -rf {} + 2>/dev/null || true
 
       - name: Install dependencies
         if: matrix.variant == 'full'
@@ -168,14 +159,20 @@ jobs:
             dist/tileserver-rs-${{ matrix.target }}${{ matrix.variant == 'headless' && '-headless' || '' }}.tar.gz.sha256
           retention-days: 30
 
+      # gh release upload, not softprops/action-gh-release: on an existing
+      # release, softprops v3 PATCHes the release and resends target_commitish.
+      # GitHub rejects that from GITHUB_TOKEN (403 "Resource not accessible by
+      # integration") when the tag's .github/workflows differ from main's, so
+      # every backfill (workflow_dispatch from main) failed after the build.
+      # release-please already created the release; this only adds assets.
+      # https://github.com/softprops/action-gh-release/issues/836
       - name: Upload to release
-        uses: softprops/action-gh-release@v3
-        with:
-          tag_name: ${{ github.event.inputs.tag || github.ref_name }}
-          files: |
-            dist/tileserver-rs-${{ matrix.target }}${{ matrix.variant == 'headless' && '-headless' || '' }}.tar.gz
-            dist/tileserver-rs-${{ matrix.target }}${{ matrix.variant == 'headless' && '-headless' || '' }}.tar.gz.sha256
-          draft: false
-          prerelease: ${{ contains(github.event.inputs.tag || github.ref_name, '-alpha') || contains(github.event.inputs.tag || github.ref_name, '-beta') || contains(github.event.inputs.tag || github.ref_name, '-rc') }}
+        run: |
+          gh release upload "$TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --clobber \
+            "dist/tileserver-rs-${{ matrix.target }}${{ matrix.variant == 'headless' && '-headless' || '' }}.tar.gz" \
+            "dist/tileserver-rs-${{ matrix.target }}${{ matrix.variant == 'headless' && '-headless' || '' }}.tar.gz.sha256"
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}

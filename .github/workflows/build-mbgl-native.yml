@@ -44,7 +44,10 @@ jobs:
 
   build-macos:
     name: Build macOS (aarch64-apple-darwin)
-    runs-on: macos-14
+    # macos-latest (arm64): follow GitHub's image moves instead of being
+    # retired out from under us (macos-14 was retired 2026-11-02).
+    # https://docs.github.com/en/actions/reference/runners/github-hosted-runners
+    runs-on: macos-latest
     needs: create-release
     timeout-minutes: 120
     env:
@@ -80,7 +83,7 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
-          cmake --build build-macos-metal --target mbgl-core mlt-cpp -j$(sysctl -n hw.ncpu)
+          cmake --build build-macos-metal --target mbgl-core mlt-cpp -j"$(sysctl -n hw.ncpu)"
 
       - name: Build C++ wrapper
         run: cargo build -p mbgl-sys
@@ -139,8 +142,8 @@ jobs:
 
       - name: Install build dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
+          sudo apt-get -o Acquire::Retries=5 update
+          sudo apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
             build-essential \
             clang \
             libclang-dev \
@@ -182,7 +185,7 @@ jobs:
             -DMLN_WITH_WERROR=OFF \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
-          cmake --build build-linux-opengl --target mbgl-core mlt-cpp -j$(nproc)
+          cmake --build build-linux-opengl --target mbgl-core mlt-cpp -j"$(nproc)"
 
       - name: Build C++ wrapper
         run: cargo build -p mbgl-sys

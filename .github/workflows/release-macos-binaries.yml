@@ -17,7 +17,15 @@ env:
 jobs:
   build:
     name: Build macOS ${{ matrix.arch }}
-    runs-on: macos-14
+    # macos-latest (arm64), never a numbered image: GitHub retires macOS
+    # images on its own schedule (macos-14 was retired 2026-11-02 and jobs on
+    # it failed in 1 second with "macos-14-arm64-us-default is not supported",
+    # so v2.41.2-v2.41.4 shipped no macOS binary). `latest` follows the move
+    # instead of breaking on it. The trade-off: the image can change without
+    # a commit here, so the "Verify deployment target" step below fails the
+    # build if the SDK ever raises the binary's minimum macOS.
+    # https://docs.github.com/en/actions/reference/runners/github-hosted-runners
+    runs-on: macos-latest
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -83,15 +91,6 @@ jobs:
         with:
           key: macos-${{ matrix.arch }}
 
-      - name: Drop incomplete DuckDB source trees
-        # libduckdb-sys 1.20000.1 unpacks its sources once into
-        # target/**/duckdb-sources/<hash> and marks the tree with a COMPLETE file.
-        # rust-cache's target cleanup deletes that file, so a restored tree has no
-        # marker and the build script fails with "Directory not empty"
-        # (duckdb/duckdb-rs#935). Fixed upstream in duckdb/duckdb-rs#936, not yet
-        # released; remove this step once libduckdb-sys > 1.20000.1 ships.
-        shell: bash
-        run: find target -type d -name duckdb-sources -prune -exec rm -rf {} + 2>/dev/null || true
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
@@ -118,6 +117,18 @@ jobs:
           tar -czvf tileserver-rs-${{ matrix.target }}.tar.gz tileserver-rs
           shasum -a 256 tileserver-rs-${{ matrix.target }}.tar.gz > tileserver-rs-${{ matrix.target }}.tar.gz.sha256
 
+      - name: Verify deployment target
+        run: |
+          # The binary must stay runnable on the oldest macOS we support.
+          # Rust defaults to 11.0 unless a build raises it; this fails loudly
+          # if a future macos-latest image does.
+          MINOS=$(otool -l dist/tileserver-rs | awk '/LC_BUILD_VERSION/{f=1} f&&/minos/{print $2; exit}')
+          echo "Mach-O minimum macOS: ${MINOS}"
+          case "${MINOS}" in
+            11.*) echo "OK" ;;
+            *) echo "::error::minimum macOS moved to ${MINOS} (expected 11.x)"; exit 1 ;;
+          esac
+
       - name: Upload artifact
         uses: actions/upload-artifact@v7
         with:
@@ -127,14 +138,20 @@ jobs:
             dist/tileserver-rs-${{ matrix.target }}.tar.gz.sha256
           retention-days: 30
 
+      # gh release upload, not softprops/action-gh-release: on an existing
+      # release, softprops v3 PATCHes the release and resends target_commitish.
+      # GitHub rejects that from GITHUB_TOKEN (403 "Resource not accessible by
+      # integration") when the tag's .github/workflows differ from main's, so
+      # every backfill (workflow_dispatch from main) failed after the build.
+      # release-please already created the release; this only adds assets.
+      # https://github.com/softprops/action-gh-release/issues/836
       - name: Upload to release
-        uses: softprops/action-gh-release@v3
-        with:
-          tag_name: ${{ github.event.inputs.tag || github.ref_name }}
-          files: |
-            dist/tileserver-rs-${{ matrix.target }}.tar.gz
-            dist/tileserver-rs-${{ matrix.target }}.tar.gz.sha256
-          draft: false
-          prerelease: ${{ contains(github.event.inputs.tag || github.ref_name, '-alpha') || contains(github.event.inputs.tag || github.ref_name, '-beta') || contains(github.event.inputs.tag || github.ref_name, '-rc') }}
+        run: |
+          gh release upload "$TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --clobber \
+            "dist/tileserver-rs-${{ matrix.target }}.tar.gz" \
+            "dist/tileserver-rs-${{ matrix.target }}.tar.gz.sha256"
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
