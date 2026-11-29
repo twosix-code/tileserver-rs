@@ -79,3 +79,36 @@ cd ../app-gisat-deckglSandbox
 docker compose -f deploy/tileserver/docker-compose.yml up -d --build
 curl -s http://localhost:8080/health
 ```
+
+## What this series of PRs is for (stated 2026-11-29)
+
+The common denominator is a **demo**: a STAC API mosaic of a world land-cover
+time series, with items referenced in UTM zone CRS, built to prove that
+`tileserver-rs` is usable by GISAT.CZ on that workload.
+
+The extent of the fixes and the number of missing concepts mean the work is a
+**series of PRs — explicitly NOT independent alternatives.** Several are
+coupled by behaviour, not merely by proximity; treating any one as a standalone
+substitute produces a regression the series exists to prevent:
+
+- **#1736 (`datetime` pinning) defines the one-item-per-footprint contract.**
+  Without it a time-series collection returns one item per (footprint,
+  timestep), the per-search budget is consumed by repeated vintages of the same
+  place, and a neighbour supercell is never returned. `dedupe_by_footprint`
+  (integration `cf39f460`, not yet submitted) depends on that contract to
+  choose among vintages *deliberately* rather than arbitrarily — it must land
+  after #1736, not instead of it.
+- **Search-bbox padding and the fan-out cap (#1737) are ordered.** With the cap
+  binding, ranking candidates against the *true* tile bbox gives a recovered
+  neighbour (whose declared footprint falls just short of the edge) zero
+  intersection, and the cap silently discards exactly the item the padding went
+  to fetch. Ranking must use the padded search bbox.
+- **Zoom-window enforcement** (integration `11a26dad`, not yet submitted) keeps
+  the dynamic path from searching outside a source's declared `minzoom`/
+  `maxzoom`; main sets `minzoom` into metadata in `stac.rs` but never guards
+  `get_tile_dynamic`, so an unpinned low-zoom request searches a continent.
+
+Mechanical note: #1733, #1736 and #1737 each add a field to the shared
+`SourceConfig`, so they insert adjacent lines in the same ~23 struct literals
+and conflict textually on merge. The conflicts are pure insertions on both
+sides — resolution is always "keep both lines", never a choice between them.
