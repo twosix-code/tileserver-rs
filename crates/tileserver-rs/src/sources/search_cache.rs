@@ -73,13 +73,17 @@ pub const STAC_BBOX_KEY_GRID: f64 = 0.05;
 /// raw bits rather than parsed back out of text.
 ///
 /// The fields are exactly the ones that change the upstream result: the API
-/// root, collection, asset role, page cap, and the snapped bbox.
+/// root, collection, asset role, page cap, temporal pin, and the snapped bbox.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct SearchKey {
     api_url: Arc<str>,
     collection: Arc<str>,
     asset_role: Arc<str>,
     max_items: usize,
+    /// RFC 3339 instant the search is pinned to, if any. Part of the identity:
+    /// a pinned and an unpinned source asking the same box are different
+    /// queries, and one must not answer for the other.
+    datetime: Option<Arc<str>>,
     /// Snapped `[west, south, east, north]`, each as `f64::to_bits`.
     bbox_bits: [u64; 4],
 }
@@ -98,12 +102,14 @@ impl SearchKey {
         asset_role: &str,
         max_items: usize,
         bbox: [f64; 4],
+        datetime: Option<&str>,
     ) -> Self {
         Self {
             api_url: Arc::from(api_url),
             collection: Arc::from(collection),
             asset_role: Arc::from(asset_role),
             max_items,
+            datetime: datetime.map(Arc::from),
             bbox_bits: grid_aligned_bbox(bbox).map(bits),
         }
     }
@@ -116,6 +122,7 @@ impl fmt::Debug for SearchKey {
             .field("collection", &self.collection)
             .field("asset_role", &self.asset_role)
             .field("max_items", &self.max_items)
+            .field("datetime", &self.datetime)
             .field("bbox", &self.bbox_bits.map(f64::from_bits))
             .finish()
     }
@@ -273,7 +280,7 @@ mod tests {
     }
 
     fn key(k: &str) -> SearchKey {
-        SearchKey::new(k, "c", "visual", 10, [0.0, 0.0, 1.0, 1.0])
+        SearchKey::new(k, "c", "visual", 10, [0.0, 0.0, 1.0, 1.0], None)
     }
 
     /// A follower must never be left waiting on a leader that was dropped.
@@ -476,8 +483,8 @@ mod tests {
     #[test]
     fn snapped_negative_zero_and_zero_share_a_key() {
         // `to_bits` distinguishes -0.0 from 0.0; the key must not.
-        let a = SearchKey::new("api", "c", "r", 10, [-0.0, -0.0, 0.0, 0.0]);
-        let b = SearchKey::new("api", "c", "r", 10, [0.0, 0.0, -0.0, -0.0]);
+        let a = SearchKey::new("api", "c", "r", 10, [-0.0, -0.0, 0.0, 0.0], None);
+        let b = SearchKey::new("api", "c", "r", 10, [0.0, 0.0, -0.0, -0.0], None);
         assert_eq!(a, b);
     }
 
@@ -485,41 +492,71 @@ mod tests {
     fn non_finite_bbox_does_not_panic_and_is_stable() {
         // A malformed bbox must produce a usable key, not a panic, and the
         // same malformed input must key identically each time.
-        let a = SearchKey::new("api", "c", "r", 10, [f64::NAN, f64::INFINITY, 0.0, -1.0]);
-        let b = SearchKey::new("api", "c", "r", 10, [f64::NAN, f64::INFINITY, 0.0, -1.0]);
+        let a = SearchKey::new("api", "c", "r", 10, [f64::NAN, f64::INFINITY, 0.0, -1.0], None);
+        let b = SearchKey::new("api", "c", "r", 10, [f64::NAN, f64::INFINITY, 0.0, -1.0], None);
         assert_eq!(a, b);
     }
 
     #[test]
     fn bbox_is_snapped_to_the_grid() {
         // Two boxes inside the same 0.05° cell must share a key.
-        let a = SearchKey::new("api", "c", "r", 10, [14.001, 49.901, 14.049, 49.949]);
-        let b = SearchKey::new("api", "c", "r", 10, [14.002, 49.902, 14.048, 49.948]);
+        let a = SearchKey::new("api", "c", "r", 10, [14.001, 49.901, 14.049, 49.949], None);
+        let b = SearchKey::new("api", "c", "r", 10, [14.002, 49.902, 14.048, 49.948], None);
         assert_eq!(a, b);
     }
 
     #[test]
     fn differing_parameters_produce_different_keys() {
-        let base = SearchKey::new("api", "c", "r", 10, [0.0, 0.0, 1.0, 1.0]);
+        let base = SearchKey::new("api", "c", "r", 10, [0.0, 0.0, 1.0, 1.0], None);
         assert_ne!(
             base,
-            SearchKey::new("other", "c", "r", 10, [0.0, 0.0, 1.0, 1.0])
+            SearchKey::new("other", "c", "r", 10, [0.0, 0.0, 1.0, 1.0], None)
         );
         assert_ne!(
             base,
-            SearchKey::new("api", "c2", "r", 10, [0.0, 0.0, 1.0, 1.0])
+            SearchKey::new("api", "c2", "r", 10, [0.0, 0.0, 1.0, 1.0], None)
         );
         assert_ne!(
             base,
-            SearchKey::new("api", "c", "r2", 10, [0.0, 0.0, 1.0, 1.0])
+            SearchKey::new("api", "c", "r2", 10, [0.0, 0.0, 1.0, 1.0], None)
         );
         assert_ne!(
             base,
-            SearchKey::new("api", "c", "r", 11, [0.0, 0.0, 1.0, 1.0])
+            SearchKey::new("api", "c", "r", 11, [0.0, 0.0, 1.0, 1.0], None)
         );
         assert_ne!(
             base,
-            SearchKey::new("api", "c", "r", 10, [0.0, 0.0, 1.0, 2.0])
+            SearchKey::new("api", "c", "r", 10, [0.0, 0.0, 1.0, 2.0], None)
         );
+    }
+
+    /// A temporal pin is part of the query identity.
+    ///
+    /// Regression: without it in the key, a source pinned to one instant and an
+    /// unpinned source asking for the same grid cell shared a cache entry, so
+    /// whichever searched first answered both — serving a mosaic its sibling's
+    /// assets (or vice versa).
+    #[test]
+    fn datetime_changes_the_key() {
+        let unpinned = SearchKey::new("api", "c", "r", 10, [0.0, 0.0, 1.0, 1.0], None);
+        let pinned = SearchKey::new(
+            "api",
+            "c",
+            "r",
+            10,
+            [0.0, 0.0, 1.0, 1.0],
+            Some("2024-01-01T00:00:00Z"),
+        );
+        assert_ne!(unpinned, pinned, "a pin must not share the unpinned entry");
+
+        let same = SearchKey::new(
+            "api",
+            "c",
+            "r",
+            10,
+            [0.0, 0.0, 1.0, 1.0],
+            Some("2024-01-01T00:00:00Z"),
+        );
+        assert_eq!(pinned, same, "the same pin must coalesce");
     }
 }

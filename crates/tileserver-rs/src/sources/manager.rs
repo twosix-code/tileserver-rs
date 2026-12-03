@@ -1479,6 +1479,7 @@ mod tests {
             max_items: 100,
             max_total_items: None,
             stac_bbox: None,
+            datetime: None,
             pixel_selection: crate::config::PixelSelectionMethod::First,
             tile_path_template: None,
             tms: false,
