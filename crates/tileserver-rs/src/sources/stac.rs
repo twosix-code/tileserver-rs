@@ -344,36 +344,57 @@ impl StacSource {
             return Ok(None);
         }
 
+        // Defensive invariant: one candidate per distinct footprint before the
+        // cap. A no-op when `datetime` is pinned and the startup probe passed
+        // (the /search already returns one item per place); load-bearing only
+        // for footprints the probe could not see (outside `stac_bbox`) or
+        // providers that republish overlapping items after startup.
+        //
+        // Order matters: capping first would let one footprint's history eat
+        // the whole budget, so a tile edge loses its neighbours.
+        let candidates = dedupe_by_footprint(&assets);
+        if candidates.len() < assets.len() {
+            tracing::debug!(
+                z,
+                x,
+                y,
+                before = assets.len(),
+                after = candidates.len(),
+                "footprint dedupe collapsed duplicates (footprint outside the probed \
+                 bbox, or provider republishing?)"
+            );
+        }
+
         // Bound how many assets this tile opens and renders at once. Any
         // positive value below the fan-out keeps live COG handles (and the
         // one-shot fallbacks past the byte budget) from scaling with the
         // match count; `0` disables the cap. See
         // [`SourceConfig::mosaic_max_assets`].
-        if cfg.mosaic_max_assets > 0 && assets.len() > cfg.mosaic_max_assets {
-            let kept = select_assets_for_cap(&assets, bbox, cfg.mosaic_max_assets);
+        if cfg.mosaic_max_assets > 0 && candidates.len() > cfg.mosaic_max_assets {
+            let kept = select_assets_for_cap(&candidates, bbox, cfg.mosaic_max_assets);
             tracing::debug!(
                 z,
                 x,
                 y,
-                candidates = assets.len(),
+                candidates = candidates.len(),
                 kept = kept.len(),
                 cap = cfg.mosaic_max_assets,
                 "mosaic fan-out capped"
             );
             if kept.len() == 1 {
-                return render_single_asset(&assets[kept[0]], &cfg.template, z, x, y).await;
+                return render_single_asset(&candidates[kept[0]], &cfg.template, z, x, y).await;
             }
             // Ranking yields indices, so neither this path nor `composite_mosaic`
             // has to clone the kept assets.
-            let capped: Vec<&StacAsset> = kept.iter().map(|&i| &assets[i]).collect();
+            let capped: Vec<&StacAsset> = kept.iter().map(|&i| &candidates[i]).collect();
             return composite_mosaic(&capped, &cfg.template, z, x, y).await;
         }
 
-        if assets.len() == 1 {
-            return render_single_asset(&assets[0], &cfg.template, z, x, y).await;
+        if candidates.len() == 1 {
+            return render_single_asset(&candidates[0], &cfg.template, z, x, y).await;
         }
 
-        let all: Vec<&StacAsset> = assets.iter().collect();
+        let all: Vec<&StacAsset> = candidates.iter().collect();
         composite_mosaic(&all, &cfg.template, z, x, y).await
     }
 }
@@ -845,6 +866,28 @@ fn footprint_id(asset: &StacAsset) -> FootprintId {
         Some(code) if !code.is_empty() => FootprintId::Grid(code.to_ascii_uppercase()),
         _ => FootprintId::QuantizedBbox(asset.bbox.map(quantize_deg)),
     }
+}
+
+/// Collapse candidates to one per distinct footprint, keeping the first seen.
+///
+/// This is a **selection filter**: it returns a subsequence of its input where
+/// at most one candidate survives per distinct footprint. Nothing is merged,
+/// resampled or invented, so `|out| <= |in|` always.
+///
+/// Identity is [`footprint_id`], the same rule the startup probe validates, so
+/// the cap below and the one-item-per-footprint contract agree on what "one
+/// place" means — including providers that publish a grid code.
+#[must_use]
+fn dedupe_by_footprint(assets: &[StacAsset]) -> Vec<StacAsset> {
+    let mut seen: std::collections::HashSet<FootprintId> =
+        std::collections::HashSet::with_capacity(assets.len());
+    let mut out: Vec<StacAsset> = Vec::with_capacity(assets.len());
+    for asset in assets {
+        if seen.insert(footprint_id(asset)) {
+            out.push(asset.clone());
+        }
+    }
+    out
 }
 
 /// Outcome of the one-item-per-footprint check.
@@ -3802,6 +3845,92 @@ mod mock_api_tests {
             merge_bodies(&base, &overrides)["limit"],
             serde_json::json!(50)
         );
+    }
+
+    // ---- `dedupe_by_footprint` runtime invariant (C2) ----
+
+    /// `n` copies of one footprint, ids suffixed so a survivor is identifiable.
+    fn copies(id: &str, bbox: [f64; 4], n: usize) -> Vec<StacAsset> {
+        (0..n)
+            .map(|i| asset_at(&format!("{id}{i}"), bbox))
+            .collect()
+    }
+
+    #[test]
+    fn dedupe_collapses_identical_footprints_keeping_first() {
+        let bbox = [-122.5, 37.7, -122.3, 37.9];
+        let out = dedupe_by_footprint(&copies("a", bbox, 8));
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].id, "a0", "the first occurrence survives");
+    }
+
+    #[test]
+    fn dedupe_keeps_distinct_supercells() {
+        // Over-collapsing is the failure worse than duplicates: two UTM cells
+        // with 8 vintages each must stay two candidates, not one.
+        let mut assets = copies("a", [-122.5, 37.7, -122.3, 37.9], 8);
+        assets.extend(copies("b", [-122.3, 37.7, -122.1, 37.9], 8));
+        assert_eq!(dedupe_by_footprint(&assets).len(), 2);
+    }
+
+    #[test]
+    fn dedupe_preserves_first_seen_order() {
+        let a = [-122.5, 37.7, -122.3, 37.9];
+        let b = [-122.3, 37.7, -122.1, 37.9];
+        let mut assets = Vec::new();
+        for i in 0..4 {
+            assets.push(asset_at(&format!("a{i}"), a));
+            assets.push(asset_at(&format!("b{i}"), b));
+        }
+        let ids: Vec<String> = dedupe_by_footprint(&assets)
+            .into_iter()
+            .map(|a| a.id)
+            .collect();
+        assert_eq!(ids, vec!["a0", "b0"]);
+    }
+
+    #[test]
+    fn dedupe_is_idempotent() {
+        // Exact equality is transitive, so the second pass is a no-op. A
+        // tolerance would fail this — which is why there is none.
+        let mut assets = copies("a", [-122.5, 37.7, -122.3, 37.9], 8);
+        assets.extend(copies("b", [-122.3, 37.7, -122.1, 37.9], 8));
+        let once = dedupe_by_footprint(&assets);
+        let twice = dedupe_by_footprint(&once);
+        let ids = |v: &[StacAsset]| v.iter().map(|a| a.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(&twice), ids(&once));
+        assert_eq!(twice.len(), once.len());
+    }
+
+    #[test]
+    fn dedupe_handles_empty_and_single() {
+        assert!(dedupe_by_footprint(&[]).is_empty());
+        let one = copies("a", [-122.5, 37.7, -122.3, 37.9], 1);
+        let out = dedupe_by_footprint(&one);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].id, "a0");
+    }
+
+    #[test]
+    fn cap_applies_after_dedupe() {
+        // The degenerate-path safety net: 2 supercells x 8 timesteps with
+        // cap 8 collapses to the 2 real places, not one place's history.
+        let tile = [-122.5, 37.7, -122.1, 37.9];
+        let mut assets = copies("a", [-122.5, 37.7, -122.3, 37.9], 8);
+        assets.extend(copies("b", [-122.3, 37.7, -122.1, 37.9], 8));
+        assert_eq!(
+            rank_assets_for_tile(&assets, tile, 8).len(),
+            8,
+            "the raw cap is consumed by one footprint's history"
+        );
+        // `rank_assets_for_tile` yields indices into the slice it was given,
+        // so resolve them against that same slice.
+        let deduped = dedupe_by_footprint(&assets);
+        let capped = rank_assets_for_tile(&deduped, tile, 8);
+        assert_eq!(capped.len(), 2);
+        let mut ids: Vec<String> = capped.into_iter().map(|i| deduped[i].id.clone()).collect();
+        ids.sort();
+        assert_eq!(ids, vec!["a0", "b0"], "both cells survive the cap");
     }
 
     #[test]
