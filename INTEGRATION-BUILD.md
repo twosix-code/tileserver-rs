@@ -15,7 +15,7 @@ which are not (yet) submitted upstream:
 | `d573b3c2` | pins `gdal`/`gdal-sys` back to the 3.6-compatible fork (see the GDAL floor below) |
 | `c4e16276` | `dedupe_by_footprint` before the per-tile mosaic cap |
 | `d2e7e593` | enforces `minzoom`/`maxzoom` on the dynamic tile path |
-| `15c2d5d7` | this handoff note |
+| `15c2d5d7`, `859f96e3` | this handoff note |
 
 Everything else in `origin/main..HEAD` is a merge of a PR head branch, in this
 order: #1733, #1734, #1739, #1731, #1732, #1735, #1736, #1738, #1737.
@@ -39,6 +39,7 @@ f5b79453 test: keep merge-introduced StacAsset/grid_code initializers compiling
 c4e16276 Merge commit 'cf39f460' into integration/demo-fixes-v2
 d573b3c2 build(gdal): pin gdal back to the 3.6-compatible fork
 15c2d5d7 docs(build): carry the integration notes onto the rebuilt history
+859f96e3 docs(build): describe the rebuilt branch, not the old lineage
 ```
 
 Confirmed by the app's own entrypoint docs (`src/maps/TileserverRS/shared/endpoints.js`):
