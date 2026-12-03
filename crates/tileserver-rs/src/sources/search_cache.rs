@@ -276,6 +276,7 @@ mod tests {
             title: id.to_string(),
             datetime: None,
             cloud_cover: None,
+            grid_code: None,
         }
     }
 
@@ -492,8 +493,22 @@ mod tests {
     fn non_finite_bbox_does_not_panic_and_is_stable() {
         // A malformed bbox must produce a usable key, not a panic, and the
         // same malformed input must key identically each time.
-        let a = SearchKey::new("api", "c", "r", 10, [f64::NAN, f64::INFINITY, 0.0, -1.0], None);
-        let b = SearchKey::new("api", "c", "r", 10, [f64::NAN, f64::INFINITY, 0.0, -1.0], None);
+        let a = SearchKey::new(
+            "api",
+            "c",
+            "r",
+            10,
+            [f64::NAN, f64::INFINITY, 0.0, -1.0],
+            None,
+        );
+        let b = SearchKey::new(
+            "api",
+            "c",
+            "r",
+            10,
+            [f64::NAN, f64::INFINITY, 0.0, -1.0],
+            None,
+        );
         assert_eq!(a, b);
     }
 

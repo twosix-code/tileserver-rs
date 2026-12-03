@@ -1085,16 +1085,19 @@ pub async fn discover_assets_by_bbox(
     // asking for the same box are different queries, and sharing an entry
     // between them would serve one source's assets to the other.
     let key = super::search_cache::SearchKey::new(
-        api_url,
-        collection,
-        asset_role,
-        max_items,
-        bbox,
-        datetime,
+        api_url, collection, asset_role, max_items, bbox, datetime,
     );
     super::search_cache::global()
         .get_or_search(key, || {
-            search_assets_by_bbox(api_url, collection, asset_role, max_items, max_total_items, bbox, datetime)
+            search_assets_by_bbox(
+                api_url,
+                collection,
+                asset_role,
+                max_items,
+                max_total_items,
+                bbox,
+                datetime,
+            )
         })
         .await
 }
@@ -1351,7 +1354,8 @@ fn merge_bodies(base: &serde_json::Value, overrides: &serde_json::Value) -> serd
             target.insert(k.clone(), v.clone());
         }
     }
-    merged}
+    merged
+}
 
 // `to_gdal_cog_path` lives in the non-feature-gated `sources` module so that
 // `cog.rs`/`dem.rs` (behind `raster`) can use it without requiring `stac`.
@@ -2698,6 +2702,7 @@ mod tests {
             title: id.to_string(),
             datetime: None,
             cloud_cover: None,
+            grid_code: None,
         }
     }
 
