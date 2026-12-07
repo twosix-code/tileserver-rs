@@ -7,15 +7,18 @@ Handoff note for building the tileserver-rs demo container binary from the
 
 `integration/demo-fixes` is the integration branch for the demo. It is a single
 merge-only line on top of `origin/main` (`e52a0436`) that folds in the whole PR
-series — #1731–#1739 — plus the four integration-only commits the demo needs and
-which are not (yet) submitted upstream:
+series — #1731–#1739 — plus a few integration-only commits the demo needs and
+which are not submitted upstream:
 
 | integration-only commit | what it does |
 | --- | --- |
 | `d573b3c2` | pins `gdal`/`gdal-sys` back to the 3.6-compatible fork (see the GDAL floor below) |
 | `c4e16276` | `dedupe_by_footprint` before the per-tile mosaic cap |
-| `d2e7e593` | enforces `minzoom`/`maxzoom` on the dynamic tile path |
-| `15c2d5d7`, `859f96e3` | this handoff note |
+| `15c2d5d7`, `859f96e3`, `a26a8d04` | this handoff note |
+
+`d2e7e593` (dynamic-path `minzoom`/`maxzoom` guard) is **not** integration-only:
+it is submitted upstream as part of #1738 and reaches this branch through the
+`fix/stac-dynamic-hardening` merge (`e557b8a4`).
 
 Everything else in `origin/main..HEAD` is a merge of a PR head branch, in this
 order: #1733, #1734, #1739, #1731, #1732, #1735, #1736, #1738, #1737.
@@ -40,6 +43,7 @@ c4e16276 Merge commit 'cf39f460' into integration/demo-fixes-v2
 d573b3c2 build(gdal): pin gdal back to the 3.6-compatible fork
 15c2d5d7 docs(build): carry the integration notes onto the rebuilt history
 859f96e3 docs(build): describe the rebuilt branch, not the old lineage
+a26a8d04 docs(build): include this note's own commit in the inventory
 ```
 
 Confirmed by the app's own entrypoint docs (`src/maps/TileserverRS/shared/endpoints.js`):
@@ -137,9 +141,9 @@ substitute produces a regression the series exists to prevent:
   neighbour (whose declared footprint falls just short of the edge) zero
   intersection, and the cap silently discards exactly the item the padding went
   to fetch. Ranking must use the padded search bbox.
-- **Zoom-window enforcement** (integration `d2e7e593`, not yet submitted) keeps
-  the dynamic path from searching outside a source's declared `minzoom`/
-  `maxzoom`; main sets `minzoom` into metadata in `stac.rs` but never guards
+- **Zoom-window enforcement** (`d2e7e593`, submitted via #1738) keeps the
+  dynamic path from searching outside a source's declared `minzoom`/`maxzoom`;
+  main sets `minzoom` into metadata in `stac.rs` but never guards
   `get_tile_dynamic`, so an unpinned low-zoom request searches a continent.
 
 Mechanical note: #1733, #1736 and #1737 each add a field to the shared
